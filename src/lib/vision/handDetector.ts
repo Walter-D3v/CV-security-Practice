@@ -92,15 +92,26 @@ function nms(palms: Palm[], threshold: number, limit: number): Palm[] {
   return kept;
 }
 
-const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
-
 /** Heurística de dedos extendidos a partir de los 21 puntos. */
-export function extendedFingers(lm: Point[]): boolean[] {
-  const wrist = lm[0];
-  // Pulgar: la punta se aleja de la base del meñique más que la articulación IP.
-  const thumb = dist(lm[4], lm[17]) > dist(lm[3], lm[17]) && dist(lm[4], lm[9]) > dist(lm[2], lm[9]);
-  // Resto: la punta está más lejos de la muñeca que la articulación PIP.
-  const others = [8, 12, 16, 20].map((tip) => dist(lm[tip], wrist) > dist(lm[tip - 2], wrist) * 1.1);
+/** Ángulo en grados entre los vectores a→b y c→d, en 3D. */
+function angleBetween(a: Point3D, b: Point3D, c: Point3D, d: Point3D): number {
+  const v1 = [b.x - a.x, b.y - a.y, b.z - a.z];
+  const v2 = [d.x - c.x, d.y - c.y, d.z - c.z];
+  const n = Math.hypot(...v1) * Math.hypot(...v2);
+  if (n === 0) return 180;
+  const cos = (v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]) / n;
+  return (Math.acos(Math.min(1, Math.max(-1, cos))) * 180) / Math.PI;
+}
+
+/**
+ * Dedos extendidos según lo recto que está cada dedo: ángulo entre la primera
+ * falange (base → PIP) y la última (DIP → punta). No depende de la orientación,
+ * así que funciona también con el dedo apuntando a la cámara (en escorzo).
+ * En las fotos de prueba: extendido ≤ 16°, doblado ≥ 90°.
+ */
+export function extendedFingers(lm: Point3D[]): boolean[] {
+  const thumb = angleBetween(lm[1], lm[2], lm[3], lm[4]) < 45;
+  const others = [5, 9, 13, 17].map((base) => angleBetween(lm[base], lm[base + 1], lm[base + 2], lm[base + 3]) < 60);
   return [thumb, ...others];
 }
 

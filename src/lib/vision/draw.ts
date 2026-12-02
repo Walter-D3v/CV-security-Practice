@@ -31,7 +31,10 @@ export function drawFaces(ctx: CanvasRenderingContext2D, faces: FaceDetection[])
   }
 }
 
-export function drawHands(ctx: CanvasRenderingContext2D, hands: HandDetection[]) {
+/** @param subtle esqueleto tenue y sin etiqueta (modo dibujo). */
+export function drawHands(ctx: CanvasRenderingContext2D, hands: HandDetection[], subtle = false) {
+  ctx.save();
+  if (subtle) ctx.globalAlpha = 0.3;
   for (const hand of hands) {
     const color = HAND_COLORS[hand.handedness];
     const lm = hand.landmarks;
@@ -51,6 +54,7 @@ export function drawHands(ctx: CanvasRenderingContext2D, hands: HandDetection[])
       ctx.fillStyle = isTip ? "#ffffff" : color;
       ctx.fill();
     });
+    if (subtle) continue;
     const up = hand.fingers.filter(Boolean).length;
     const side = hand.handedness === "Right" ? "derecha" : "izquierda";
     // Etiqueta bajo la muñeca: la caja ampliada suele salirse por arriba del frame.
@@ -58,4 +62,5 @@ export function drawHands(ctx: CanvasRenderingContext2D, hands: HandDetection[])
     const y = Math.min(Math.max(...lm.map((p) => p.y)) + 28, ctx.canvas.height);
     label(ctx, `Mano ${side} · ${up} dedo${up === 1 ? "" : "s"}`, x, y, color);
   }
+  ctx.restore();
 }

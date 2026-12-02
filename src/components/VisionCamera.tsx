@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import DrawingPanel, { BRUSH_COLORS } from "@/components/DrawingPanel";
+import { AirCanvas, drawCursors, GESTURE_LABEL, renderStrokes, type PenCursor } from "@/lib/drawing/airCanvas";
 import { drawFaces, drawHands } from "@/lib/vision/draw";
 import { VisionPipeline, type PipelineStatus } from "@/lib/vision/pipeline";
 import type { TaskResult, VisionTask } from "@/lib/vision/protocol";
@@ -26,6 +28,12 @@ export default function VisionCamera() {
   // Últimos resultados de cada tarea; el overlay combina ambos.
   const facesRef = useRef<FaceDetection[]>([]);
   const handsRef = useRef<HandDetection[]>([]);
+  // Dibujo en el aire.
+  const drawCanvasRef = useRef<HTMLCanvasElement>(null);
+  const airRef = useRef<AirCanvas | null>(null);
+  const cursorsRef = useRef<PenCursor[]>([]);
+  const drawModeRef = useRef(false);
+  const brushRef = useRef({ color: BRUSH_COLORS[0], width: 8 });
 
   const [status, setStatus] = useState<Record<VisionTask, PipelineStatus>>({ face: LOADING, hands: LOADING });
   const [enabled, setEnabled] = useState<Record<VisionTask, boolean>>({ face: true, hands: true });
@@ -34,6 +42,16 @@ export default function VisionCamera() {
   const [faces, setFaces] = useState<FaceDetection[]>([]);
   const [hands, setHands] = useState<HandDetection[]>([]);
   const [stats, setStats] = useState<Partial<Record<VisionTask, TaskStats>>>({});
+  const [drawMode, setDrawMode] = useState(false);
+  const [brushColor, setBrushColor] = useState(BRUSH_COLORS[0]);
+  const [brushWidth, setBrushWidth] = useState(8);
+  const [strokeCount, setStrokeCount] = useState(0);
+  const [cursors, setCursors] = useState<PenCursor[]>([]);
+
+  useEffect(() => {
+    drawModeRef.current = drawMode;
+    brushRef.current = { color: brushColor, width: brushWidth };
+  }, [drawMode, brushColor, brushWidth]);
 
   /** Frame actual de la webcam, espejado (vista selfie), o null si aún no hay video. */
   const captureFrame = useCallback((): ImageData | null => {
@@ -58,15 +76,21 @@ export default function VisionCamera() {
   const redraw = useCallback(() => {
     const canvas = overlayRef.current;
     const video = videoRef.current;
-    if (!canvas || !video) return;
-    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-    }
+    if (!canvas || !video || !fitToVideo(canvas, video)) return;
     const ctx = canvas.getContext("2d")!;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     drawFaces(ctx, facesRef.current);
-    drawHands(ctx, handsRef.current);
+    drawHands(ctx, handsRef.current, drawModeRef.current);
+    drawCursors(ctx, cursorsRef.current);
+  }, []);
+
+  /** Redibuja la capa de trazos (vectores) completa. */
+  const renderDrawing = useCallback(() => {
+    const canvas = drawCanvasRef.current;
+    const video = videoRef.current;
+    if (!canvas || !video || !airRef.current || !fitToVideo(canvas, video)) return;
+    renderStrokes(canvas.getContext("2d")!, airRef.current.strokes);
+    setStrokeCount(airRef.current.strokes.length);
   }, []);
 
   const clearTask = useCallback(
@@ -77,6 +101,9 @@ export default function VisionCamera() {
       } else {
         handsRef.current = [];
         setHands([]);
+        // Sin manos no hay lápiz: se cierran los trazos en curso.
+        airRef.current?.release();
+        cursorsRef.current = [];
       }
       setStats((s) => ({ ...s, [task]: undefined }));
       redraw();
@@ -98,6 +125,11 @@ export default function VisionCamera() {
           if (result.hands) {
             handsRef.current = result.hands;
             setHands(result.hands);
+            if (drawModeRef.current) {
+              cursorsRef.current = (airRef.current ??= new AirCanvas()).update(result.hands, brushRef.current);
+              setCursors(cursorsRef.current);
+              renderDrawing();
+            }
           }
           setStats((s) => ({ ...s, [task]: { fps, ms: result.ms } }));
           redraw();
@@ -108,7 +140,50 @@ export default function VisionCamera() {
       for (const task of TASKS) pipelines[task]?.terminate();
       pipelinesRef.current = {};
     };
-  }, [redraw]);
+  }, [redraw, renderDrawing]);
+
+  const toggleDrawMode = useCallback(
+    (on: boolean) => {
+      setDrawMode(on);
+      drawModeRef.current = on;
+      if (!on) {
+        airRef.current?.release();
+        cursorsRef.current = [];
+        setCursors([]);
+        redraw();
+      }
+    },
+    [redraw],
+  );
+
+  const undo = useCallback(() => {
+    airRef.current?.undo();
+    renderDrawing();
+  }, [renderDrawing]);
+
+  const clearDrawing = useCallback(() => {
+    airRef.current?.clear();
+    renderDrawing();
+  }, [renderDrawing]);
+
+  /** Descarga un PNG con el frame actual (espejado) y el dibujo encima. */
+  const saveImage = useCallback(() => {
+    const video = videoRef.current;
+    const drawing = drawCanvasRef.current;
+    if (!video || !drawing || video.readyState < 2) return;
+    const out = document.createElement("canvas");
+    out.width = video.videoWidth;
+    out.height = video.videoHeight;
+    const ctx = out.getContext("2d")!;
+    ctx.setTransform(-1, 0, 0, 1, out.width, 0);
+    ctx.drawImage(video, 0, 0, out.width, out.height);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(drawing, 0, 0);
+    const link = document.createElement("a");
+    link.download = `dibujo-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+    link.href = out.toDataURL("image/png");
+    link.click();
+  }, []);
 
   const setTaskEnabled = useCallback(
     (task: VisionTask, on: boolean) => {
@@ -177,6 +252,7 @@ export default function VisionCamera() {
           muted
           className="absolute inset-0 h-full w-full -scale-x-100 object-contain"
         />
+        <canvas ref={drawCanvasRef} className="pointer-events-none absolute inset-0 h-full w-full object-contain" />
         <canvas ref={overlayRef} className="pointer-events-none absolute inset-0 h-full w-full object-contain" />
 
         {!cameraOn && (
@@ -226,6 +302,39 @@ export default function VisionCamera() {
           </div>
         </Panel>
 
+        <Panel title="Dibujo">
+          <DrawingPanel
+            enabled={drawMode}
+            onEnabledChange={toggleDrawMode}
+            color={brushColor}
+            onColorChange={setBrushColor}
+            width={brushWidth}
+            onWidthChange={setBrushWidth}
+            canUndo={strokeCount > 0}
+            onUndo={undo}
+            onClear={clearDrawing}
+            canSave={cameraOn}
+            onSave={saveImage}
+          />
+          {drawMode && (
+            <p className="mt-3 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800" aria-live="polite">
+              {!enabled.hands ? (
+                <span className="text-amber-600">Activa “Detectar manos” para dibujar.</span>
+              ) : !cameraOn ? (
+                <span className="text-zinc-500">Activa la cámara para empezar.</span>
+              ) : hands.length === 0 ? (
+                <span className="text-amber-600">No se detecta ninguna mano: muéstrala completa y con buena luz.</span>
+              ) : (
+                cursors.map((c) => (
+                  <span key={c.hand} className="block">
+                    Mano {c.hand === "Right" ? "derecha" : "izquierda"}: <strong>{GESTURE_LABEL[c.gesture]}</strong>
+                  </span>
+                ))
+              )}
+            </p>
+          )}
+        </Panel>
+
         <Panel title="Rendimiento">
           <div className="flex flex-col gap-2">
             {TASKS.map((task) => {
@@ -270,7 +379,9 @@ export default function VisionCamera() {
                       />
                       Mano {h.handedness === "Right" ? "derecha" : "izquierda"}
                     </span>
-                    <span className="tabular-nums text-zinc-500">{h.fingers.filter(Boolean).length} dedos</span>
+                    <span className="tabular-nums text-zinc-500">
+                      {h.fingers.filter(Boolean).length} dedo{h.fingers.filter(Boolean).length === 1 ? "" : "s"}
+                    </span>
                   </div>
                   <div className="flex gap-1">
                     {h.fingers.map((up, k) => (
@@ -295,6 +406,16 @@ export default function VisionCamera() {
       </aside>
     </div>
   );
+}
+
+/** Ajusta el canvas a la resolución del video. Devuelve false si aún no hay video. */
+function fitToVideo(canvas: HTMLCanvasElement, video: HTMLVideoElement): boolean {
+  if (!video.videoWidth) return false;
+  if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+  }
+  return true;
 }
 
 function cameraErrorMessage(err: unknown): string {

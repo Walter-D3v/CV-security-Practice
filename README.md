@@ -7,6 +7,25 @@ Aplicación Next.js que detecta **rostros** y **manos** del usuario en tiempo re
   (izquierda/derecha) y dedos extendidos. OpenCV prepara las imágenes (recortes, rotación,
   resize) y la red se ejecuta con `onnxruntime-web`. Si no está disponible, se usa el DNN de OpenCV.
 
+## Dibujar con las manos
+
+Activa **Modo dibujo** en el panel lateral. La punta del índice es el lápiz:
+
+| Gesto | Acción |
+| --- | --- |
+| ☝️ Solo el índice arriba | Dibuja |
+| ✌️ Índice + medio | Mueve el cursor sin dibujar |
+| 🖐️ Mano abierta | Borra alrededor de la palma; el tamaño del borrador depende de lo cerca que esté la mano |
+| ✊ Puño u otro gesto | Pausa |
+
+El panel también tiene colores, grosor, **Deshacer**, **Limpiar** y **Guardar**, que descarga un PNG con el frame de la cámara y el dibujo encima.
+
+- Puedes dibujar con las dos manos a la vez; cada una tiene su propio lápiz.
+- Para que una lectura errónea de un solo frame no corte ni ensucie el trazo, el gesto tiene que repetirse en 2 resultados seguidos antes de cambiar.
+- El trazo se suaviza con curvas, porque las manos se procesan a ~10 FPS.
+- La lógica está en `src/lib/drawing/airCanvas.ts`, separada de React.
+- Para que el trazo responda más rápido, desactiva **Detectar rostros**; así las manos tienen más CPU.
+
 ## Requisitos
 
 - Node.js 20 o superior
@@ -41,7 +60,10 @@ Esos archivos no se versionan (están en `.gitignore`) y el script no repite pas
 ```
 src/
 ├── app/page.tsx                  Página principal
-├── components/VisionCamera.tsx   Cámara, overlay y panel; un pipeline por tarea
+├── components/
+│   ├── VisionCamera.tsx          Cámara, capas (video, dibujo, overlay) y panel
+│   └── DrawingPanel.tsx          Controles del modo dibujo
+├── lib/drawing/airCanvas.ts      Gestos → trazos vectoriales, render y cursores
 └── lib/vision/
     ├── pipeline.ts               VisionPipeline: un worker + su bucle de frames
     ├── vision.worker.ts          Worker: carga OpenCV (y ORT) e infiere una tarea
