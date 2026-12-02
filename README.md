@@ -113,4 +113,4 @@ El siguiente paso posible es WebGPU con `onnxruntime-web` para las manos. No est
 
 - YuNet: [OpenCV Model Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) (MIT)
 - Palm detection / Hand pose estimation (MediaPipe): [OpenCV Model Zoo](https://github.com/opencv/opencv_zoo/tree/main/models) (Apache 2.0)
-- [onnxruntime-web](https://github.com/microsoft/onnxruntime) (MIT)
+- [onnxruntime-web](https://github.com/microsoft/onnxruntime) (MIT).
