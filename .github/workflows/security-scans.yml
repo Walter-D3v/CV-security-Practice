@@ -9,10 +9,9 @@ on:
     branches: [development]   # a merged PR = a push to development
   workflow_dispatch:          # lets you run it manually from the Actions tab
 
+# Read-only by default; each job asks only for the extra write access it needs.
 permissions:
   contents: read
-  issues: write               # ZAP opens/updates a GitHub issue with findings
-  security-events: write      # upload Snyk results to the Security tab
 
 concurrency:
   group: security-scans-development
@@ -23,6 +22,9 @@ jobs:
   snyk:
     name: Snyk
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write  # upload Snyk results to the Security tab
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -87,6 +89,9 @@ jobs:
     name: OWASP ZAP (DAST)
     runs-on: ubuntu-latest
     needs: [snyk, sonarqube]
+    permissions:
+      contents: read
+      issues: write           # ZAP opens/updates a GitHub issue with findings
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
