@@ -1,20 +1,25 @@
-# .github/workflows/security-scans.yml  (personal test version)
-# Runs Snyk, SonarQube Cloud and OWASP ZAP every time a PR is merged into `development`.
-# ZAP scans the app inside the runner (localhost), so no dev server is needed.
+# .github/workflows/security-scans.yml
+# Runs Snyk and SonarQube Cloud on every PR into `development`, BEFORE it is merged.
+# Make these jobs required checks (branch protection) so a PR can't be merged
+# until they pass. DAST (OWASP ZAP) runs separately in zap-vercel.yml, against
+# the Vercel deployment.
 
 name: Security scans (development)
 
 on:
+  pull_request:
+    branches: [development]   # every PR into development: opened, new commits, reopened
   push:
-    branches: [development]   # a merged PR = a push to development
+    branches: [development]   # after merge: keeps SonarQube's baseline + Snyk monitoring up to date
   workflow_dispatch:          # lets you run it manually from the Actions tab
 
 # Read-only by default; each job asks only for the extra write access it needs.
 permissions:
   contents: read
 
+# One run per PR (or per branch); a new commit cancels the previous run.
 concurrency:
-  group: security-scans-development
+  group: security-scans-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -48,7 +53,9 @@ jobs:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         continue-on-error: true
 
+      # Snapshot only the merged code, not every PR
       - name: Snyk monitor
+        if: github.event_name == 'push'
         run: snyk monitor --all-projects --target-reference=development
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
@@ -81,46 +88,6 @@ jobs:
       - name: SonarQube Quality Gate
         uses: SonarSource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa # v1.2.1
         timeout-minutes: 5
-        continue-on-error: true   # report only for now; remove to make a failed gate block ZAP
+        continue-on-error: true   # report only for now; remove to make a failed gate block the merge
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-
-  # 3) OWASP ZAP — DAST against the app running inside the runner
-  zap:
-    name: OWASP ZAP (DAST)
-    runs-on: ubuntu-latest
-    needs: [snyk, sonarqube]
-    permissions:
-      contents: read
-      issues: write           # ZAP opens/updates a GitHub issue with findings
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - name: Start the app
-        run: docker run -d -p 3000:3000 --name app bkimminich/juice-shop
-        # your own app instead: docker build -t app . && docker run -d -p 3000:3000 app
-
-      - name: Wait for the app
-        run: |
-          for i in $(seq 1 30); do
-            curl -fsS http://localhost:3000 > /dev/null && echo "App is up" && exit 0
-            echo "Waiting... ($i/30)"; sleep 5
-          done
-          echo "App never came up"; exit 1
-
-      # Pre-download the ZAP image with retries (ghcr.io sometimes drops the connection)
-      - name: Pull ZAP image
-        run: |
-          for i in 1 2 3 4 5; do
-            docker pull ghcr.io/zaproxy/zaproxy:stable && exit 0
-            echo "Pull failed, retrying in 15s ($i/5)"; sleep 15
-          done
-          exit 1
-
-      - name: ZAP baseline scan
-        uses: zaproxy/action-baseline@7c4deb10e6261301961c86d65d54a516394f9aed # v0.14.0
-        with:
-          target: http://localhost:3000
-          token: ${{ secrets.GITHUB_TOKEN }}
-          issue_title: "ZAP DAST report (development)"
-          fail_action: false

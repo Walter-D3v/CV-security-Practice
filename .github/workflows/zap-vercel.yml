@@ -1,0 +1,66 @@
+# .github/workflows/zap-vercel.yml
+# Runs OWASP ZAP every time Vercel finishes a deployment:
+#   - PR preview deployments  -> scans the PR's code BEFORE merge
+#   - development deployment  -> scans dev again AFTER merge
+# Vercel reports each deployment to GitHub, which fires `deployment_status`
+# with the deployed URL.
+#
+# Secret: VERCEL_AUTOMATION_BYPASS_SECRET  (Vercel > Settings > Deployment Protection >
+#         Protection Bypass for Automation) so ZAP isn't stopped by Vercel's login page.
+
+name: ZAP against Vercel deploy
+
+on:
+  deployment_status:
+
+permissions:
+  contents: read
+
+# One scan per deployed commit; a newer deployment of the same ref cancels the old scan.
+concurrency:
+  group: zap-vercel-${{ github.event.deployment.ref }}
+  cancel-in-progress: true
+
+jobs:
+  zap:
+    name: OWASP ZAP (Vercel)
+    # Only when Vercel says the deployment finished OK (it also sends "pending", "failure"...)
+    if: github.event.deployment_status.state == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write   # ZAP opens/updates a GitHub issue with findings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Show what is being scanned
+        run: |
+          echo "Environment: ${{ github.event.deployment.environment }}"
+          echo "Commit:      ${{ github.event.deployment.sha }}"
+          echo "URL:         ${{ github.event.deployment_status.environment_url }}"
+
+      # Pre-download the ZAP image with retries (ghcr.io sometimes drops the connection)
+      - name: Pull ZAP image
+        run: |
+          for i in 1 2 3 4 5; do
+            docker pull ghcr.io/zaproxy/zaproxy:stable && exit 0
+            echo "Pull failed, retrying in 15s ($i/5)"; sleep 15
+          done
+          exit 1
+
+      # ZAP's "replacer" adds the Vercel bypass header to every request it sends.
+      - name: ZAP baseline scan
+        uses: zaproxy/action-baseline@7c4deb10e6261301961c86d65d54a516394f9aed # v0.14.0
+        with:
+          target: ${{ github.event.deployment_status.environment_url }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          issue_title: "ZAP DAST report (Vercel)"
+          fail_action: false   # set true once you want ZAP findings to block the merge
+          cmd_options: >-
+            -a -z "-config replacer.full_list(0).description=vercel-bypass
+            -config replacer.full_list(0).enabled=true
+            -config replacer.full_list(0).matchtype=REQ_HEADER
+            -config replacer.full_list(0).matchstr=x-vercel-protection-bypass
+            -config replacer.full_list(0).regex=false
+            -config replacer.full_list(0).replacement=${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}"
