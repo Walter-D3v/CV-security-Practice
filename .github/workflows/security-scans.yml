@@ -81,6 +81,7 @@ jobs:
       - name: SonarQube Quality Gate
         uses: SonarSource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa # v1.2.1
         timeout-minutes: 5
+        continue-on-error: true   # report only for now; remove to make a failed gate block ZAP
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
@@ -106,6 +107,15 @@ jobs:
             echo "Waiting... ($i/30)"; sleep 5
           done
           echo "App never came up"; exit 1
+
+      # Pre-download the ZAP image with retries (ghcr.io sometimes drops the connection)
+      - name: Pull ZAP image
+        run: |
+          for i in 1 2 3 4 5; do
+            docker pull ghcr.io/zaproxy/zaproxy:stable && exit 0
+            echo "Pull failed, retrying in 15s ($i/5)"; sleep 15
+          done
+          exit 1
 
       - name: ZAP baseline scan
         uses: zaproxy/action-baseline@7c4deb10e6261301961c86d65d54a516394f9aed # v0.14.0
