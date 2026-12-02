@@ -1,0 +1,111 @@
+# .github/workflows/security-scans.yml  (personal test version)
+# Runs Snyk, SonarQube Cloud and OWASP ZAP every time a PR is merged into `development`.
+# ZAP scans the app inside the runner (localhost), so no dev server is needed.
+
+name: Security scans (development)
+
+on:
+  push:
+    branches: [development]   # a merged PR = a push to development
+  workflow_dispatch:          # lets you run it manually from the Actions tab
+
+permissions:
+  contents: read
+  issues: write               # ZAP opens/updates a GitHub issue with findings
+  security-events: write      # upload Snyk results to the Security tab
+
+concurrency:
+  group: security-scans-development
+  cancel-in-progress: true
+
+jobs:
+  # 1) SNYK — dependencies (SCA) + your code (SAST)
+  snyk:
+    name: Snyk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Change these two steps if your app is not Node.js
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+
+      - uses: snyk/actions/setup@master
+
+      - name: Snyk Open Source (dependencies)
+        run: snyk test --all-projects --severity-threshold=high --sarif-file-output=snyk-deps.sarif
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        continue-on-error: true
+
+      - name: Snyk Code (SAST)
+        run: snyk code test --severity-threshold=high --sarif-file-output=snyk-code.sarif
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        continue-on-error: true
+
+      - name: Snyk monitor
+        run: snyk monitor --all-projects --target-reference=development
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+
+      - name: Upload Snyk results to GitHub Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: .
+          category: snyk
+
+  # 2) SONARQUBE CLOUD — code quality + vulnerabilities
+  sonarqube:
+    name: SonarQube
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: SonarQube scan
+        uses: SonarSource/sonarqube-scan-action@v6
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.organization=YOUR-ORG-KEY
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
+
+      - name: SonarQube Quality Gate
+        uses: SonarSource/sonarqube-quality-gate-action@v1
+        timeout-minutes: 5
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  # 3) OWASP ZAP — DAST against the app running inside the runner
+  zap:
+    name: OWASP ZAP (DAST)
+    runs-on: ubuntu-latest
+    needs: [snyk, sonarqube]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the app
+        run: docker run -d -p 3000:3000 --name app bkimminich/juice-shop
+        # your own app instead: docker build -t app . && docker run -d -p 3000:3000 app
+
+      - name: Wait for the app
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:3000 > /dev/null && echo "App is up" && exit 0
+            echo "Waiting... ($i/30)"; sleep 5
+          done
+          echo "App never came up"; exit 1
+
+      - name: ZAP baseline scan
+        uses: zaproxy/action-baseline@v0.14.0
+        with:
+          target: http://localhost:3000
+          token: ${{ secrets.GITHUB_TOKEN }}
+          issue_title: "ZAP DAST report (development)"
+          fail_action: false
