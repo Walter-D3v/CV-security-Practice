@@ -2,43 +2,57 @@
 # Runs OWASP ZAP every time Vercel finishes a deployment:
 #   - PR preview deployments  -> scans the PR's code BEFORE merge
 #   - development deployment  -> scans dev again AFTER merge
-# Vercel reports each deployment to GitHub, which fires `deployment_status`
-# with the deployed URL.
+# Vercel sends a `repository_dispatch` event (vercel.deployment.success)
+# with the deployed URL in the payload.
 #
-# Secret: VERCEL_AUTOMATION_BYPASS_SECRET  (Vercel > Settings > Deployment Protection >
+# IMPORTANT: GitHub only runs repository_dispatch workflows from the DEFAULT
+# branch (main). This file must exist on `main` (keep a copy on development too).
+#
+# Secret: VERCEL_AUTOMATION_BYPASS_SECRET  (Vercel > Deployment Protection >
 #         Protection Bypass for Automation) so ZAP isn't stopped by Vercel's login page.
 
 name: ZAP against Vercel deploy
 
 on:
-  deployment_status:
+  repository_dispatch:
+    types: ['vercel.deployment.success']
+  workflow_dispatch:            # manual test: Actions > this workflow > Run workflow
+    inputs:
+      url:
+        description: "Deployment URL to scan"
+        required: true
 
 permissions:
   contents: read
 
-# One scan per deployed commit; a newer deployment of the same ref cancels the old scan.
+# One scan per deployed commit; a newer event for the same commit cancels the old scan.
 concurrency:
-  group: zap-vercel-${{ github.event.deployment.ref }}
+  group: zap-vercel-${{ github.event.client_payload.git.sha || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   zap:
     name: OWASP ZAP (Vercel)
-    # Only when Vercel says the deployment finished OK (it also sends "pending", "failure"...)
-    if: github.event.deployment_status.state == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       issues: write   # ZAP opens/updates a GitHub issue with findings
+    env:
+      TARGET: ${{ github.event.client_payload.url || inputs.url }}
     steps:
+      # repository_dispatch runs on main's last commit; check out the commit Vercel deployed
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.client_payload.git.sha || github.sha }}
 
       - name: Show what is being scanned
         run: |
-          echo "Environment: ${{ github.event.deployment.environment }}"
-          echo "Commit:      ${{ github.event.deployment.sha }}"
-          echo "URL:         ${{ github.event.deployment_status.environment_url }}"
+          case "$TARGET" in http*) ;; *) TARGET="https://$TARGET" ;; esac
+          echo "TARGET=$TARGET" >> "$GITHUB_ENV"
+          echo "Environment: ${{ github.event.client_payload.environment || 'manual' }}"
+          echo "Commit:      ${{ github.event.client_payload.git.sha || github.sha }}"
+          echo "URL:         $TARGET"
 
       # Pre-download the ZAP image with retries (ghcr.io sometimes drops the connection)
       - name: Pull ZAP image
@@ -53,7 +67,7 @@ jobs:
       - name: ZAP baseline scan
         uses: zaproxy/action-baseline@7c4deb10e6261301961c86d65d54a516394f9aed # v0.14.0
         with:
-          target: ${{ github.event.deployment_status.environment_url }}
+          target: ${{ env.TARGET }}
           token: ${{ secrets.GITHUB_TOKEN }}
           issue_title: "ZAP DAST report (Vercel)"
           fail_action: false   # set true once you want ZAP findings to block the merge
