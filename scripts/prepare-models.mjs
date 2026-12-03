@@ -6,7 +6,7 @@
 //      no permite crear tensores 4D arbitrarios pero sí NCHW con cv.blobFromImage.
 //
 // Es idempotente: si un archivo ya existe no se vuelve a descargar ni generar.
-// Uso: node scripts/prepare-models.mjs [--force]
+// Uso: node scripts/prepare-models.mjs [--force],
 
 import { createRequire } from "node:module";
 import { copyFile, mkdir, readFile, writeFile, access } from "node:fs/promises";
